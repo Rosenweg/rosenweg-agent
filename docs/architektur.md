@@ -142,6 +142,7 @@ Adapter, Platten, Registry).
 | `abmelden` | ✓ | ✓ | Meldung, nach 60 s abmelden (WTSLogoffSession / loginctl) |
 | `neustart` | ✓ | ✓ | `shutdown /r /t 300` mit Text (vor Ort mit `shutdown /a` abbrechbar) / `shutdown -r +5` |
 | `netzstart_einmal` | ✓ | – | `netzstart-einmal.ps1 -Setzen` (os-stationen/sicherung/windows, unverändert wiederverwendet), dann Neustart nach 120 s |
+| `sicherung_vorbereiten` | ✓ | – | `netzstart-einmal.ps1 -Vorbereiten`: alle virtio-Treiber und Gast-Agent, Secure Boot, BitLocker; Ergebnis als JSON-Zeile `ROSENWEG-VORBEREITUNG {…}` im Ergebnistext. Setzt nichts, startet nicht neu. Läuft bis zum Ende (bis 12 min) |
 | `inventar` | ✓ | ✓ | volles Inventar mit dem nächsten Lebenszeichen |
 
 - angelegt nur von der Gruppe **technik** (nicht Präsident/Admin), jeder mit

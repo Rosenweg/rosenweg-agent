@@ -96,6 +96,7 @@ Nur Gruppe `technik`. Arten und Parameter:
 | `abmelden` | `vorwarnung_sekunden` 30–900 (60), `text` | 15 min |
 | `neustart` | `verzoegerung_sekunden` 60–3600 (300), `text` | 15 min |
 | `netzstart_einmal` | `verzoegerung_sekunden` 60–3600 (120), `text` — nur Windows | 15 min |
+| `sicherung_vorbereiten` | – — nur Windows | 15 min |
 | `inventar` | – | 15 min |
 
 Ergebnis: `ok`, `fehler`, `abgelehnt` (vom Agenten), `verfallen` (nie

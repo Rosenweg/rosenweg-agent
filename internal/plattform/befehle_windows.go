@@ -96,6 +96,12 @@ func (w *Windows) Ausfuehren(ctx context.Context, art string, roh json.RawMessag
 			return "fehler", "Netzstart gesetzt, aber Neustart nicht geplant: " + err.Error()
 		}
 		return "ok", "Neustart vom Netz in " + dauerText(verz) + ". " + aus
+
+	case "sicherung_vorbereiten":
+		// Treiber, Gast-Agent, Secure Boot, BitLocker — der feste Schritt vor
+		// "einmal vom Netz starten". Läuft, bis es fertig ist (der erste Lauf
+		// lädt rund 840 MB); der Befehl gilt 15 Minuten, das Skript darf 12.
+		return w.sicherungVorbereiten(ctx)
 	}
 	return "abgelehnt", "unbekannter Befehl " + art
 }
@@ -165,4 +171,21 @@ func (w *Windows) netzstartSetzen(ctx context.Context) (string, error) {
 		}
 	}
 	return letzte, nil
+}
+
+// sicherungVorbereiten ruft netzstart-einmal.ps1 -Vorbereiten auf: installiert
+// alle virtio-Treiber und den QEMU-Gast-Agenten, prüft Secure Boot und
+// BitLocker und meldet das Ergebnis als eine JSON-Zeile. Es setzt keinen
+// Netzstart und startet nicht neu.
+func (w *Windows) sicherungVorbereiten(ctx context.Context) (string, string) {
+	if _, err := os.Stat(w.K.NetzstartSkript); err != nil {
+		return "fehler", fmt.Sprintf("netzstart-einmal.ps1 fehlt (%s) — kommt mit der Gruppenrichtlinie", w.K.NetzstartSkript)
+	}
+	ctx, abbruch := context.WithTimeout(ctx, 12*time.Minute)
+	defer abbruch()
+	cmd := exec.CommandContext(ctx, powershellPfad(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+		"-File", w.K.NetzstartSkript, "-Vorbereiten")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	aus, err := cmd.CombinedOutput()
+	return vorbereitungAuswerten(string(aus), err)
 }
