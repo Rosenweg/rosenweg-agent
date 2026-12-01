@@ -3,6 +3,8 @@
 package plattform
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/Rosenweg/rosenweg-agent/internal/protokoll"
@@ -100,5 +102,38 @@ func TestVirtuelleAdapter(t *testing.T) {
 		if istVirtuell(b) != v {
 			t.Errorf("%q: virtuell=%v erwartet", b, v)
 		}
+	}
+}
+
+func TestVorbereitungAuswerten(t *testing.T) {
+	ok := "Quelle: http://x\r\nAlle virtio-Treiber installiert.\r\n" +
+		`ROSENWEG-VORBEREITUNG {"treiber":"ok","treiber_fehler":"","gastagent":"ok","secure_boot":"aus","bitlocker":"aus","bitlocker_laufwerke":[],"windows_build":28000}` + "\r\n"
+	erg, text := vorbereitungAuswerten(ok, nil)
+	if erg != "ok" || !strings.HasPrefix(text, "ROSENWEG-VORBEREITUNG {") || !strings.Contains(text, `"secure_boot":"aus"`) {
+		t.Fatalf("ok: %s %s", erg, text)
+	}
+	// BOM vor der Zeile (PowerShell 5.1 schreibt ihn gern)
+	if erg, _ := vorbereitungAuswerten("\xef\xbb\xbf"+strings.TrimSpace(ok[strings.Index(ok, "ROSENWEG"):])+"\n", nil); erg != "ok" {
+		t.Fatalf("BOM: %s", erg)
+	}
+	// Treiber gescheitert: Skript beendet mit 1, die Zeile steht trotzdem da -> fehler mit Zeile
+	schlecht := `ROSENWEG-VORBEREITUNG {"treiber":"fehler","treiber_fehler":"viostor","gastagent":"fehlt","secure_boot":"an","bitlocker":"an","bitlocker_laufwerke":["C:"]}`
+	erg, text = vorbereitungAuswerten(schlecht, errors.New("exit status 1"))
+	if erg != "fehler" || !strings.Contains(text, `"bitlocker":"an"`) {
+		t.Fatalf("fehler: %s %s", erg, text)
+	}
+	// Keine Zeile: Fehlertext mit dem Schluss der Ausgabe
+	erg, text = vorbereitungAuswerten("kaputt", errors.New("exit status 1"))
+	if erg != "fehler" || !strings.Contains(text, "exit status 1") || !strings.Contains(text, "kaputt") {
+		t.Fatalf("ohne Zeile: %s %s", erg, text)
+	}
+	// Unlesbares JSON
+	if erg, _ := vorbereitungAuswerten("ROSENWEG-VORBEREITUNG {kaputt", nil); erg != "fehler" {
+		t.Fatalf("JSON: %s", erg)
+	}
+	// Überlange Zeile wird gekürzt, bleibt aber ok
+	lang := `ROSENWEG-VORBEREITUNG {"treiber":"ok","x":"` + strings.Repeat("a", 2000) + `"}`
+	if erg, text := vorbereitungAuswerten(lang, nil); erg != "ok" || len(text) > 1000 {
+		t.Fatalf("lang: %s %d", erg, len(text))
 	}
 }

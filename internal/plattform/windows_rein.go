@@ -106,3 +106,42 @@ var virtuell = regexp.MustCompile(`(?i)hyper-v virtual|virtual adapter|virtual e
 
 // istVirtuell: Beschreibung eines Adapters (GetAdaptersAddresses Description).
 func istVirtuell(beschreibung string) bool { return virtuell.MatchString(beschreibung) }
+
+// vorbereitungPraefix steht am Anfang der einen Ergebniszeile, die
+// netzstart-einmal.ps1 -Vorbereiten ausgibt.
+const vorbereitungPraefix = "ROSENWEG-VORBEREITUNG "
+
+// vorbereitungAuswerten macht aus der Ausgabe von
+// `netzstart-einmal.ps1 -Vorbereiten` das Ergebnis des Befehls
+// sicherung_vorbereiten. Der Text ist die JSON-Zeile selbst (treiber,
+// gastagent, secure_boot, bitlocker, …), damit /sicherungen sie lesen kann;
+// "ok" nur, wenn die Treiber installiert sind. Gibt das Skript keine Zeile
+// aus, steht der Schluss seiner Ausgabe im Fehlertext.
+func vorbereitungAuswerten(aus string, exitFehler error) (ergebnis, text string) {
+	zeilen := strings.Split(strings.ReplaceAll(aus, "\r\n", "\n"), "\n")
+	for i := len(zeilen) - 1; i >= 0; i-- {
+		z := strings.TrimSpace(strings.TrimPrefix(zeilen[i], "\xef\xbb\xbf"))
+		if !strings.HasPrefix(z, vorbereitungPraefix) {
+			continue
+		}
+		roh := strings.TrimPrefix(z, vorbereitungPraefix)
+		var v struct {
+			Treiber string `json:"treiber"`
+		}
+		if err := json.Unmarshal([]byte(roh), &v); err != nil {
+			return "fehler", "Vorbereitung: Ergebniszeile unlesbar: " + kurz(roh, 300)
+		}
+		if len(roh) > 900 {
+			roh = roh[:900]
+		}
+		if v.Treiber == "ok" {
+			return "ok", vorbereitungPraefix + roh
+		}
+		return "fehler", vorbereitungPraefix + roh
+	}
+	m := "keine Ergebniszeile von netzstart-einmal.ps1 -Vorbereiten"
+	if exitFehler != nil {
+		m = exitFehler.Error()
+	}
+	return "fehler", m + " — " + kurz(aus, 400)
+}

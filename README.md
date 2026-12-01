@@ -81,6 +81,7 @@ einmal ausgeführt, immer quittiert, nach 15 Minuten verfallen (Nachricht: 60):
 | **Abmelden** | Meldung, eine Minute später abgemeldet |
 | **Neu starten** | Windows-Warnung, Neustart nach fünf Minuten (vor Ort mit `shutdown /a` abbrechbar) |
 | **Einmal vom Netz starten** | für die Sicherung: setzt PXE als einmaliges Startziel mit `netzstart-einmal.ps1` aus os-stationen, startet nach zwei Minuten neu (nur Windows, nicht bei Secure Boot) |
+| **Für Sicherung vorbereiten** | der feste Schritt vor „Einmal vom Netz starten“: `netzstart-einmal.ps1 -Vorbereiten` spielt alle virtio-Treiber und den QEMU-Gast-Agenten ein und meldet Secure Boot und BitLocker (nur Windows); das Ergebnis zeigt `/sicherungen` |
 | **Sperren** | ein Zustand, kein Befehl: Domänen-Konten können sich nicht mehr anmelden, Angemeldete bekommen nach einer Minute den Sperrbildschirm, der Grund steht vor der Anmeldung. Übersteht Neustart und Netzausfall; aufgehoben nur durch die Verwaltung |
 
 ## Anmeldung ohne Geheimnis
