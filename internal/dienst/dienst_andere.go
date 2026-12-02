@@ -22,3 +22,6 @@ func Installieren(string) error              { return nurWindows }
 func Starten() error                         { return nurWindows }
 func Entfernen() error                       { return nurWindows }
 func Laufen(func(ctx context.Context)) error { return nurWindows }
+
+func TrayEinrichten(string) (string, error) { return "", nil }
+func TrayEntfernen() error                  { return nil }

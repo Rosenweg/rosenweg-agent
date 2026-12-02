@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Rosenweg/rosenweg-agent/internal/protokoll"
 )
@@ -135,5 +136,25 @@ func TestVorbereitungAuswerten(t *testing.T) {
 	lang := `ROSENWEG-VORBEREITUNG {"treiber":"ok","x":"` + strings.Repeat("a", 2000) + `"}`
 	if erg, text := vorbereitungAuswerten(lang, nil); erg != "ok" || len(text) > 1000 {
 		t.Fatalf("lang: %s %d", erg, len(text))
+	}
+}
+
+func TestNeustartPruefen(t *testing.T) {
+	geplant := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	faelle := []struct {
+		name     string
+		jetzt    time.Time
+		laufzeit time.Duration
+		soll     string
+	}{
+		{"noch nicht faellig", geplant.Add(time.Minute), 10 * time.Hour, ""},
+		{"abgebrochen", geplant.Add(5 * time.Minute), 10*time.Hour + 5*time.Minute, "nicht-ausgefuehrt"},
+		{"neu gestartet", geplant.Add(5 * time.Minute), 3 * time.Minute, "ausgefuehrt"},
+		{"nach langer Pause neu", geplant.Add(3 * time.Hour), 2 * time.Hour, "ausgefuehrt"},
+	}
+	for _, f := range faelle {
+		if got := neustartPruefen(geplant, f.jetzt, f.laufzeit); got != f.soll {
+			t.Errorf("%s: %q statt %q", f.name, got, f.soll)
+		}
 	}
 }

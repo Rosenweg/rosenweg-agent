@@ -97,10 +97,61 @@ Nur Gruppe `technik`. Arten und Parameter:
 | `neustart` | `verzoegerung_sekunden` 60–3600 (300), `text` | 15 min |
 | `netzstart_einmal` | `verzoegerung_sekunden` 60–3600 (120), `text` — nur Windows | 15 min |
 | `sicherung_vorbereiten` | – — nur Windows | 15 min |
+| `aktualisieren` | – — nur Windows | 15 min |
 | `inventar` | – | 15 min |
 
 Ergebnis: `ok`, `fehler`, `abgelehnt` (vom Agenten), `verfallen` (nie
 abgeholt), `zurueckgezogen` (von Technik).
+
+**`ok` heisst bei `neustart` und `netzstart_einmal`: geplant** (Text:
+„Neustart in 5 min geplant"). Ob der Rechner wirklich neu startete, prüft der
+Agent selbst: er merkt sich den Zeitpunkt (`neustart.json`) und vergleicht
+beim ersten Lebenszeichen nach Ablauf (+2 min) die Startzeit des Rechners.
+Lief er durch (abgebrochen mit `shutdown /a`, von einem Programm oder einer
+Richtlinie), schickt er die Meldung `neustart-nicht-ausgefuehrt` („… für 12:05
+geplant, der Rechner läuft seit 3 d weiter (abgebrochen?)"). Sie erscheint als
+Ereignis `agent-neustart-nicht-ausgefuehrt` der Station; die Quittung selbst
+bleibt `ok`, weil das Protokoll nachträglich keine Quittung ändert.
+
+`aktualisieren` startet die geplante Aufgabe „Rosenweg-Agent aktualisieren"
+(angelegt von `agent-installieren.ps1`) zehn Sekunden nach der Quittung; die
+Aufgabe hält den Dienst an und tauscht die exe.
+
+## Hilfe anfordern (Tray-Programm)
+
+Das Tray-Programm kann eine Person am Rechner „Problem melden" lassen. Der
+Dienst nimmt Text (und nur nach ausdrücklicher Bestätigung ein JPEG) über die
+Pipe entgegen und gibt es an die API weiter. Welcher Weg, steht in
+`agent.json` (`"hilfe"`):
+
+| Wert | Weg | Stand |
+|---|---|---|
+| leer (Vorgabe) | aus, der Menüpunkt fehlt | — |
+| `meldung` | Meldung `hilfe-angefordert` im Lebenszeichen (Text ≤ 480 Zeichen), die API schreibt sie als Ereignis `agent-hilfe-angefordert` an die Station | **vorhanden**, aber nur Text, kein Bild, keine Benachrichtigung der Technik (nur auf /stationen sichtbar) |
+| `endpunkt` | `POST /stations/v2/hilfe` | **Vorschlag, die API hat ihn nicht** |
+
+Die übrigen Wege der API passen nicht: `POST /api/reklamationen` (Reparatur-
+Meldung mit Foto, WhatsApp- und Push-Meldung an die Technik) setzt eine
+angemeldete Person der Website voraus (Login oder E-Mail-Code), die der Agent
+nicht hat.
+
+Vorschlag `POST /stations/v2/hilfe` (Bearer-Stationstoken, nur Hausnetz wie
+`/lebenszeichen`):
+
+```json
+{ "protokoll": 2, "agent": {…}, "benutzer": "ROSENWEG\\anna",
+  "text": "…≤ 1000 Zeichen…", "bild_jpeg": "<Base64, ≤ 2 MiB, optional>",
+  "rechner": { "hostname", "betriebssystem", "laufzeit_sekunden", "ipv4", "frei_c_bytes", "personen" } }
+→ { "ok": true, "id": 123 }
+```
+
+Die API sollte: den Text und das Bild prüfen (JPEG-Kopf, Grösse), je Station
+höchstens wenige Meldungen je Stunde annehmen, ein Ereignis `hilfe-angefordert`
+schreiben, das Bild wie bei `speichereReklamationsFoto` ablegen und die Technik
+benachrichtigen (`notifyTechnik` und Web-Push wie bei einer neuen Reparatur-
+Meldung, Kategorie `netzwerk`/`sonstige`, Standort = Stationsname). Der
+Benutzername kommt vom Dienst aus der Windows-Sitzung der Pipe-Verbindung,
+nicht vom Tray.
 
 ## Kopplung mit Geräte-Code (Vorschlag)
 

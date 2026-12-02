@@ -236,3 +236,66 @@ func (c *Client) post(ctx context.Context, pfad, auth string, rumpf, ziel any) e
 	}
 	return json.Unmarshal(daten, ziel)
 }
+
+// HilfeAnfrage ist die Hilfemeldung einer Person am Rechner (Tray). Der
+// Endpunkt POST /stations/v2/hilfe ist ein Vorschlag (docs/protokoll-v2.md);
+// bis die API ihn hat, bleibt der Schalter "hilfe" in agent.json auf "meldung"
+// oder aus.
+type HilfeAnfrage struct {
+	Protokoll int              `json:"protokoll"`
+	Agent     Agent            `json:"agent"`
+	Benutzer  string           `json:"benutzer"`            // vom Dienst aus der Sitzung gelesen
+	Text      string           `json:"text"`                // höchstens 1000 Zeichen
+	BildJPEG  []byte           `json:"bild_jpeg,omitempty"` // nur nach ausdrücklicher Bestätigung, höchstens 2 MiB
+	Rechner   RechnerKurzdaten `json:"rechner"`
+}
+
+// RechnerKurzdaten sind die Rechnerdaten aus dem Inventar, die der Technik beim
+// Rückruf helfen.
+type RechnerKurzdaten struct {
+	Hostname         string   `json:"hostname"`
+	Betriebssystem   string   `json:"betriebssystem,omitempty"`
+	LaufzeitSekunden int64    `json:"laufzeit_sekunden,omitempty"`
+	IPv4             []string `json:"ipv4,omitempty"`
+	FreiCBytes       uint64   `json:"frei_c_bytes,omitempty"`
+	Personen         []string `json:"personen,omitempty"`
+}
+
+// KurzdatenAus macht aus dem Inventar die Kurzfassung (nil-fest).
+func KurzdatenAus(inv *Inventar) RechnerKurzdaten {
+	var r RechnerKurzdaten
+	if inv == nil {
+		return r
+	}
+	r.Hostname = inv.Hostname
+	r.Betriebssystem = strings.TrimSpace(inv.Betriebssystem.Name + " " + inv.Betriebssystem.Version + " " + inv.Betriebssystem.Build)
+	r.LaufzeitSekunden = inv.LaufzeitSekunden
+	for _, n := range inv.Netz {
+		if n.Standard {
+			r.IPv4 = append(r.IPv4, n.IPv4...)
+		}
+	}
+	for _, p := range inv.Platten {
+		if strings.EqualFold(strings.TrimSuffix(p.Laufwerk, `\`), "C:") {
+			r.FreiCBytes = p.FreiBytes
+		}
+	}
+	for _, p := range inv.Personen {
+		r.Personen = append(r.Personen, p.Name)
+	}
+	return r
+}
+
+// Hilfe schickt die Meldung. Antwort 2xx = angenommen.
+func (c *Client) Hilfe(ctx context.Context, token string, h HilfeAnfrage) error {
+	var aw struct {
+		OK bool `json:"ok"`
+	}
+	if err := c.post(ctx, "/stations/v2/hilfe", "Bearer "+token, h, &aw); err != nil {
+		return err
+	}
+	if !aw.OK {
+		return fmt.Errorf("Antwort ohne ok")
+	}
+	return nil
+}
