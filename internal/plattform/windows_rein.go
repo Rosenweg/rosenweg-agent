@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/Rosenweg/rosenweg-agent/internal/protokoll"
 )
@@ -144,4 +145,18 @@ func vorbereitungAuswerten(aus string, exitFehler error) (ergebnis, text string)
 		m = exitFehler.Error()
 	}
 	return "fehler", m + " — " + kurz(aus, 400)
+}
+
+// neustartPruefen: war der geplante Neustart? "" = noch nicht fällig,
+// "ausgefuehrt" = der Rechner ist seither neu gestartet, "nicht-ausgefuehrt" =
+// er läuft seit vor dem Zeitpunkt durch. Eine Minute Toleranz für Verzug des
+// Zeitgebers und für die Zeit, die das Herunterfahren braucht.
+func neustartPruefen(geplant, jetzt time.Time, laufzeit time.Duration) string {
+	if jetzt.Before(geplant.Add(2 * time.Minute)) {
+		return ""
+	}
+	if jetzt.Add(-laufzeit).After(geplant.Add(-time.Minute)) {
+		return "ausgefuehrt"
+	}
+	return "nicht-ausgefuehrt"
 }

@@ -38,6 +38,8 @@ const hilfe = `rosenweg-agent %s — Rosenweg-Stationen-Agent
   rosenweg-agent entfernen     Windows: Sperre aufheben, Dienst entfernen
   rosenweg-agent version
 
+Das Symbol im Infobereich ist ein eigenes Programm (rosenweg-agent-tray.exe, Windows).
+
   -konfig DATEI   Einstellungen (Vorgabe Windows: %%ProgramData%%\Rosenweg\Agent\agent.json,
                   Linux: /etc/rosenweg-agent/agent.json; ohne Datei gelten die Vorgaben)
 `
@@ -84,10 +86,12 @@ func main() {
 		Client: protokoll.NeuerClient(k.API, "rosenweg-agent/"+version+" ("+runtime.GOOS+")"),
 	}
 
+	tray := trayAnbinden(a, any(p), k, version, log)
+
 	switch befehl {
 	case "dienst":
 		log.Info("Dienst startet (Version %s, API %s, Modus %s)", version, k.API, k.Modus)
-		if err := dienst.Laufen(a.Laufen); err != nil {
+		if err := dienst.Laufen(func(ctx context.Context) { tray(ctx); a.Laufen(ctx) }); err != nil {
 			log.Fehler("Dienst: %v", err)
 			os.Exit(1)
 		}
@@ -97,6 +101,7 @@ func main() {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		log.Info("Agent startet (Version %s, API %s, Modus %s)", version, k.API, k.Modus)
+		tray(ctx)
 		a.Laufen(ctx)
 
 	case "probe":
@@ -120,6 +125,15 @@ func main() {
 			err = dienst.Installieren(exe)
 		}
 		if err == nil {
+			// Das Tray-Programm liegt neben dem Dienst; fehlt es (alte
+			// Verteilung), läuft der Dienst trotzdem.
+			if t, terr := dienst.TrayEinrichten(exe); terr != nil {
+				fmt.Fprintln(os.Stderr, "Tray-Programm:", terr)
+			} else if t != "" {
+				fmt.Println("Tray-Programm startet bei jeder Anmeldung:", t)
+			}
+		}
+		if err == nil {
 			err = dienst.Starten()
 		}
 		if err != nil {
@@ -135,6 +149,9 @@ func main() {
 			if err := r.AufraeumenBeimEntfernen(); err != nil {
 				fehler = append(fehler, fmt.Errorf("Sperre aufheben: %w", err))
 			}
+		}
+		if err := dienst.TrayEntfernen(); err != nil {
+			fehler = append(fehler, fmt.Errorf("Tray-Programm: %w", err))
 		}
 		if err := dienst.Entfernen(); err != nil {
 			fehler = append(fehler, fmt.Errorf("Dienst: %w", err))
@@ -157,6 +174,11 @@ func echoOderNil(f *os.File) interface{ Write([]byte) (int, error) } {
 		return nil
 	}
 	return f
+}
+
+func hostnameOderLeer() string {
+	h, _ := os.Hostname()
+	return h
 }
 
 func ausgeben(v any) {

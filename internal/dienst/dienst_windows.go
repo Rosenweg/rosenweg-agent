@@ -7,10 +7,13 @@ package dienst
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/eventlog"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -163,4 +166,45 @@ func (h *handler) Execute(_ []string, anfragen <-chan svc.ChangeRequest, status 
 			return false, 1
 		}
 	}
+}
+
+// Das Tray-Programm startet bei jeder Anmeldung aus dem Run-Schlüssel von
+// HKLM (gilt für alle Benutzer, ändern dürfen ihn nur Administratoren). Es
+// ist ein eigenes Programm im selben Ordner wie der Dienst, damit es ohne
+// Konsolenfenster startet (Windows-GUI-Programm).
+const (
+	trayExe       = "rosenweg-agent-tray.exe"
+	runSchluessel = `Software\Microsoft\Windows\CurrentVersion\Run`
+	runWert       = "RosenwegAgentTray"
+)
+
+// TrayEinrichten trägt das Tray-Programm neben exe in den Run-Schlüssel ein
+// (wiederholbar). Zurück: der eingetragene Befehl, leer wenn die Datei fehlt.
+func TrayEinrichten(exe string) (string, error) {
+	tray := filepath.Join(filepath.Dir(exe), trayExe)
+	if _, err := os.Stat(tray); err != nil {
+		return "", nil
+	}
+	k, _, err := registry.CreateKey(registry.LOCAL_MACHINE, runSchluessel, registry.SET_VALUE)
+	if err != nil {
+		return "", err
+	}
+	defer k.Close()
+	befehl := `"` + tray + `"`
+	return befehl, k.SetStringValue(runWert, befehl)
+}
+
+// TrayEntfernen nimmt den Eintrag heraus und beendet laufende Tray-Programme
+// (sie beenden sich auch selbst, sobald es den Dienst nicht mehr gibt).
+func TrayEntfernen() error {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, runSchluessel, registry.SET_VALUE)
+	if err == nil {
+		defer k.Close()
+		if err := k.DeleteValue(runWert); err != nil && !errors.Is(err, registry.ErrNotExist) {
+			return err
+		}
+	} else if !errors.Is(err, registry.ErrNotExist) {
+		return err
+	}
+	return nil
 }

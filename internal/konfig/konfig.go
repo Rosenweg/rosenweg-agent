@@ -27,6 +27,10 @@ type Konfig struct {
 	StationDatei string `json:"station_datei"`
 	TokenDatei   string `json:"token_datei"`
 	APIDatei     string `json:"api_datei"`
+	// Hilfe anfordern im Tray-Programm: "" (Vorgabe, aus), "meldung" (als
+	// Meldung im Lebenszeichen, nur Text) oder "endpunkt" (eigener Endpunkt
+	// der API mit Bild; gibt es noch nicht, siehe docs/protokoll-v2.md).
+	Hilfe string `json:"hilfe"`
 	// Verzeichnis für Zustand (Sperre) und Protokolldatei.
 	Daten string `json:"daten"`
 }
@@ -58,6 +62,9 @@ func Laden(pfad string, vorgaben Konfig) (Konfig, error) {
 	if k.Modus != "parallel" {
 		k.Modus = "voll"
 	}
+	if k.Hilfe != "meldung" && k.Hilfe != "endpunkt" {
+		k.Hilfe = ""
+	}
 	k.API = strings.TrimRight(k.API, "/")
 	return k, nil
 }
@@ -75,6 +82,7 @@ func zusammen(a, b Konfig) Konfig {
 	nimm(&a.StationDatei, b.StationDatei)
 	nimm(&a.TokenDatei, b.TokenDatei)
 	nimm(&a.APIDatei, b.APIDatei)
+	nimm(&a.Hilfe, b.Hilfe)
 	nimm(&a.Daten, b.Daten)
 	return a
 }

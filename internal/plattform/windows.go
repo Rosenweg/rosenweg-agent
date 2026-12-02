@@ -15,6 +15,7 @@ import (
 
 	"github.com/alexbrainman/sspi/negotiate"
 
+	"github.com/Rosenweg/rosenweg-agent/internal/ipc"
 	"github.com/Rosenweg/rosenweg-agent/internal/konfig"
 	"github.com/Rosenweg/rosenweg-agent/internal/logbuch"
 	"github.com/Rosenweg/rosenweg-agent/internal/protokoll"
@@ -25,6 +26,8 @@ import (
 type Windows struct {
 	K   konfig.Konfig
 	Log *logbuch.Logbuch
+	// Hub: wohin Ankündigungen für das Tray-Programm gehen (nil = niemand).
+	Hub *ipc.Hub
 
 	mu       sync.Mutex
 	langsam  langsamesInventar
