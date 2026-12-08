@@ -44,6 +44,10 @@ jobs:
       - name: PSScriptAnalyzer
         shell: pwsh
         run: |
+          # Eigene Runner bringen das Modul nicht mit, GitHub-Runner schon.
+          if (-not (Get-Command Invoke-ScriptAnalyzer -ErrorAction SilentlyContinue)) {
+            Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -ErrorAction Stop
+          }
           $f = Invoke-ScriptAnalyzer -Path internal/plattform/langsam_windows.ps1 -Severity Warning,Error
           $f | Format-Table -AutoSize
           if ($f) { exit 1 }
