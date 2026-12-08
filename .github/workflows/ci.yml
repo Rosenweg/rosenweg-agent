@@ -40,9 +40,14 @@ jobs:
           go-version-file: go.mod
       - run: go test -count=1 ./...
       - run: go run ./cmd/rosenweg-agent -konfig nichtda.json inventar
+      - run: go build -o NUL ./cmd/rosenweg-agent-tray
       - name: PSScriptAnalyzer
         shell: pwsh
         run: |
+          # Eigene Runner bringen das Modul nicht mit, GitHub-Runner schon.
+          if (-not (Get-Command Invoke-ScriptAnalyzer -ErrorAction SilentlyContinue)) {
+            Install-Module PSScriptAnalyzer -Scope CurrentUser -Force -ErrorAction Stop
+          }
           $f = Invoke-ScriptAnalyzer -Path internal/plattform/langsam_windows.ps1 -Severity Warning,Error
           $f | Format-Table -AutoSize
           if ($f) { exit 1 }

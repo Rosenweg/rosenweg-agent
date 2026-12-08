@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/Rosenweg/rosenweg-agent/internal/logbuch"
@@ -45,6 +46,26 @@ type Plattform interface {
 	Ausfuehren(ctx context.Context, art string, parameter json.RawMessage) (ergebnis, text string)
 }
 
+// Nachpruefer ist optional: die Plattform prüft Dinge, die erst nach einem
+// Befehl erkennbar werden (z. B. ein Neustart, der nicht stattfand), und gibt
+// Meldungen für die Verwaltung zurück. Wird vor jedem Lebenszeichen gerufen.
+type Nachpruefer interface {
+	Nachpruefen() []protokoll.Meldung
+}
+
+// Beobachtung ist, was der Agent über seinen letzten Versuch weiss — für das
+// Symbol im Infobereich (internal/ipc).
+type Beobachtung struct {
+	Zeit       time.Time // Zeitpunkt des Versuchs
+	OK         bool
+	Fehler     string
+	Abgewiesen bool // der Server führt diesen Rechner nicht
+	Warnung    string
+	Gesperrt   bool
+	SperrGrund string
+	Intervall  time.Duration
+}
+
 type Agent struct {
 	P       Plattform
 	Client  *protokoll.Client
@@ -53,7 +74,16 @@ type Agent struct {
 	Arch    string
 	Modus   string // voll | parallel
 	Jetzt   func() time.Time
+	// Beobachter wird nach jedem Versuch gerufen (nil = niemand hört zu).
+	Beobachter func(Beobachtung)
+	// Hilfe: wohin Hilfemeldungen vom Tray gehen. "" = aus, "meldung" = als
+	// Meldung im Lebenszeichen (vorhanden, nur Text), "endpunkt" = eigener
+	// Endpunkt der API (Vorschlag, gibt es noch nicht).
+	Hilfe string
 
+	mu          sync.Mutex // schützt token und hilfeWarte (Tray-Anfragen laufen nebenher)
+	weck        chan struct{}
+	hilfeWarte  []protokoll.Meldung
 	station     string
 	token       string
 	gesperrt    bool
@@ -77,6 +107,57 @@ const (
 	// Minutentakt anklopfen.
 	ablehnungPause = time.Hour
 )
+
+func (a *Agent) tokenLesen() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.token
+}
+
+func (a *Agent) tokenSetzen(t string) {
+	a.mu.Lock()
+	a.token = t
+	a.mu.Unlock()
+}
+
+func (a *Agent) hilfeZurueck(m []protokoll.Meldung) {
+	a.mu.Lock()
+	a.hilfeWarte = append(m, a.hilfeWarte...)
+	a.mu.Unlock()
+}
+
+func (a *Agent) weckKanal() chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.weck == nil {
+		a.weck = make(chan struct{}, 1)
+	}
+	return a.weck
+}
+
+// beobachten meldet dem Beobachter (Symbol im Infobereich) den Ausgang eines
+// Versuchs. Zeit, Sperre und Intervall ergänzt der Agent.
+func (a *Agent) beobachten(b Beobachtung) {
+	if a.Beobachter == nil {
+		return
+	}
+	b.Zeit = a.jetzt()
+	b.Gesperrt, b.SperrGrund = a.gesperrt, a.grund
+	if b.Intervall == 0 {
+		b.Intervall = intervallVorgabe
+	}
+	a.Beobachter(b)
+}
+
+// kurzFehler kürzt einen Fehler für die Anzeige (keine Adressen, keine Pfade
+// über 200 Zeichen).
+func kurzFehler(err error) string {
+	t := err.Error()
+	if len(t) > 200 {
+		t = t[:200]
+	}
+	return t
+}
 
 func (a *Agent) jetzt() time.Time {
 	if a.Jetzt != nil {
@@ -114,6 +195,7 @@ func (a *Agent) Laufen(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-a.weckKanal():
 		case <-time.After(warte):
 		}
 	}
@@ -121,7 +203,7 @@ func (a *Agent) Laufen(ctx context.Context) {
 
 // Runde ist ein Durchgang. Zurück: wie lange bis zum nächsten.
 func (a *Agent) Runde(ctx context.Context) time.Duration {
-	if a.token == "" {
+	if a.tokenLesen() == "" {
 		if d, ok := a.anmelden(ctx); !ok {
 			return d
 		}
@@ -129,8 +211,10 @@ func (a *Agent) Runde(ctx context.Context) time.Duration {
 	voll := a.vollJetzt || a.jetzt().Sub(a.vollZuletzt) >= vollAlle
 	beginn := a.jetzt()
 	inv, err := a.P.Inventar(ctx, voll)
+	warnung := ""
 	if err != nil {
 		a.Log.Warnung("Inventar unvollständig: %v", err)
+		warnung = "Das Inventar dieses Rechners ist unvollständig."
 	}
 	// Die Laufzeit liest die Plattform zu Beginn; das langsame Inventar
 	// (PowerShell: BitLocker, Updates) kann danach Minuten brauchen. Die API
@@ -145,20 +229,40 @@ func (a *Agent) Runde(ctx context.Context) time.Duration {
 	if voll {
 		a.vollZuletzt, a.vollJetzt = a.jetzt(), false
 	}
+	if n, ok := a.P.(Nachpruefer); ok {
+		a.meldungen = append(a.meldungen, n.Nachpruefen()...)
+	}
+	// Hilfemeldungen vom Tray mitschicken, soweit die API Platz lässt (10).
+	a.mu.Lock()
+	platz := 10 - len(a.meldungen)
+	if platz < 0 {
+		platz = 0
+	}
+	if platz > len(a.hilfeWarte) {
+		platz = len(a.hilfeWarte)
+	}
+	gesendet := append([]protokoll.Meldung{}, a.hilfeWarte[:platz]...)
+	a.hilfeWarte = a.hilfeWarte[platz:]
+	a.mu.Unlock()
 	lz := protokoll.Lebenszeichen{Protokoll: protokoll.Version, Agent: a.info(), Inventar: inv,
-		Quittungen: a.quittungen, Meldungen: a.meldungen}
-	aw, err := a.Client.Lebenszeichen(ctx, a.token, lz)
+		Quittungen: a.quittungen, Meldungen: append(append([]protokoll.Meldung{}, a.meldungen...), gesendet...)}
+	aw, err := a.Client.Lebenszeichen(ctx, a.tokenLesen(), lz)
 	var f *protokoll.Fehler
 	if errors.As(err, &f) && f.Status == 401 {
 		// Token wertlos (Dienst der API neu angemeldet, Station entfernt).
 		// Sofort neu anmelden; die Quittungen bleiben und gehen mit dem
 		// nächsten Lebenszeichen.
 		a.Log.Warnung("Token abgelehnt — melde neu an")
-		a.abgelehnt, a.token = a.token, ""
+		a.hilfeZurueck(gesendet)
+		a.abgelehnt = a.tokenLesen()
+		a.tokenSetzen("")
+		a.beobachten(Beobachtung{Fehler: "Die Anmeldung beim Server ist abgelaufen, der Agent meldet sich neu an."})
 		return time.Second
 	}
 	if err != nil {
 		a.Log.Warnung("Lebenszeichen gescheitert: %v", err)
+		a.hilfeZurueck(gesendet) // Hilfemeldungen nicht verlieren
+		a.beobachten(Beobachtung{Fehler: kurzFehler(err)})
 		return intervallVorgabe
 	}
 	a.quittungen, a.meldungen = nil, nil
@@ -172,6 +276,7 @@ func (a *Agent) Runde(ctx context.Context) time.Duration {
 			a.befehl(ctx, b)
 		}
 	}
+	a.beobachten(Beobachtung{OK: true, Warnung: warnung, Intervall: klemmen(time.Duration(aw.IntervallSekunden) * time.Second)})
 	// Quittungen sofort loswerden, damit /stationen nicht zwei Minuten lang
 	// „abgeholt" zeigt, und damit sie vor einem Neustart ankommen.
 	if len(a.quittungen) > 0 || len(a.meldungen) > 0 {
@@ -187,6 +292,7 @@ func (a *Agent) anmelden(ctx context.Context) (time.Duration, bool) {
 		var f *protokoll.Fehler
 		if errors.As(err, &f) && f.Endgueltig() {
 			a.Log.Fehler("Anmeldung abgewiesen: %v", err)
+			a.beobachten(Beobachtung{Abgewiesen: true, Fehler: kurzFehler(err)})
 			// Wird der Rechner hier nicht (mehr) geführt, soll er auch nicht
 			// gesperrt bleiben: niemand könnte die Sperre je aufheben.
 			if a.gesperrt && a.Modus != "parallel" {
@@ -195,16 +301,19 @@ func (a *Agent) anmelden(ctx context.Context) (time.Duration, bool) {
 			return ablehnungPause, false
 		}
 		a.Log.Warnung("Anmeldung gescheitert: %v", err)
+		a.beobachten(Beobachtung{Fehler: kurzFehler(err)})
 		return time.Minute, false
 	}
 	if token == a.abgelehnt {
 		a.Log.Fehler("Das Token wurde eben abgelehnt und ist unverändert — Station auf /stationen entfernt?")
+		a.beobachten(Beobachtung{Abgewiesen: true, Fehler: "Das Token wurde abgelehnt."})
 		return ablehnungPause, false
 	}
 	if station != a.station {
 		a.Log.Info("Angemeldet als %s", station)
 	}
-	a.station, a.token = station, token
+	a.station = station
+	a.tokenSetzen(token)
 	return 0, true
 }
 
@@ -248,19 +357,20 @@ func (a *Agent) befehl(ctx context.Context, b protokoll.Befehl) {
 // holt keine Befehle ab und ändert keine Sperre. Zum Prüfen von Hand.
 func (a *Agent) Probe(ctx context.Context) (protokoll.Antwort, error) {
 	a.Modus = "parallel"
-	if a.token == "" {
+	if a.tokenLesen() == "" {
 		inv, _ := a.P.Inventar(ctx, false)
 		s, t, err := a.P.Anmelden(ctx, a.Client, protokoll.Anmeldung{Protokoll: protokoll.Version, Agent: a.info(), Inventar: inv})
 		if err != nil {
 			return protokoll.Antwort{}, fmt.Errorf("Anmeldung: %w", err)
 		}
-		a.station, a.token = s, t
+		a.station = s
+		a.tokenSetzen(t)
 	}
 	inv, err := a.P.Inventar(ctx, true)
 	if err != nil {
 		a.Log.Warnung("Inventar unvollständig: %v", err)
 	}
-	return a.Client.Lebenszeichen(ctx, a.token, protokoll.Lebenszeichen{Protokoll: protokoll.Version, Agent: a.info(), Inventar: inv})
+	return a.Client.Lebenszeichen(ctx, a.tokenLesen(), protokoll.Lebenszeichen{Protokoll: protokoll.Version, Agent: a.info(), Inventar: inv})
 }
 
 func klemmen(d time.Duration) time.Duration {

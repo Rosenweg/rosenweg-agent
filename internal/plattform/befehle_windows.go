@@ -10,12 +10,16 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/Rosenweg/rosenweg-agent/internal/ipc"
+	"github.com/Rosenweg/rosenweg-agent/internal/protokoll"
 )
 
 // Befehle auf Windows. Jeder warnt zuerst, wer davorsitzt; Neustart und
@@ -54,8 +58,14 @@ func (w *Windows) Ausfuehren(ctx context.Context, art string, roh json.RawMessag
 		if p.Text != "" {
 			text = p.Text + "\n\n" + text
 		}
+		// Zuerst das Tray-Fenster mit Countdown; wo es eines gibt, entfällt
+		// das einfache Windows-Meldungsfenster (sonst zwei Warnungen
+		// übereinander). Sitzungen ohne Tray bekommen es wie bisher.
+		mitTray := w.ankuendigen("abmelden", "Sie werden abgemeldet", p.Text, vor)
 		for _, x := range s {
-			_ = nachrichtAnSitzung(x.ID, Absender, text, uint32(vor))
+			if !mitTray[x.ID] {
+				_ = nachrichtAnSitzung(x.ID, Absender, text, uint32(vor))
+			}
 		}
 		go func(liste []sitzung) {
 			time.Sleep(time.Duration(vor) * time.Second)
@@ -78,7 +88,11 @@ func (w *Windows) Ausfuehren(ctx context.Context, art string, roh json.RawMessag
 		if err := neustartPlanen(verz, p.Text, "Neustart durch die Technik Rosenweg"); err != nil {
 			return "fehler", err.Error()
 		}
-		return "ok", "Neustart in " + dauerText(verz)
+		// "ok" heisst hier: geplant. Ob er stattfand, prüft Nachpruefen beim
+		// nächsten Lebenszeichen und meldet "neustart-nicht-ausgefuehrt".
+		w.neustartMerken("neustart", verz)
+		w.ankuendigen("neustart", "Dieser Rechner startet neu", p.Text, verz)
+		return "ok", "Neustart in " + dauerText(verz) + " geplant"
 
 	case "netzstart_einmal":
 		var p verzoegerungParameter
@@ -95,7 +109,12 @@ func (w *Windows) Ausfuehren(ctx context.Context, art string, roh json.RawMessag
 			// nächsten Start — ohne Neustart greift er beim nächsten von Hand.
 			return "fehler", "Netzstart gesetzt, aber Neustart nicht geplant: " + err.Error()
 		}
-		return "ok", "Neustart vom Netz in " + dauerText(verz) + ". " + aus
+		w.neustartMerken("netzstart_einmal", verz)
+		w.ankuendigen("netzstart_einmal", "Neustart für die Sicherung", p.Text, verz)
+		return "ok", "Neustart vom Netz in " + dauerText(verz) + " geplant. " + aus
+
+	case "aktualisieren":
+		return w.aktualisieren(ctx)
 
 	case "sicherung_vorbereiten":
 		// Treiber, Gast-Agent, Secure Boot, BitLocker — der feste Schritt vor
@@ -188,4 +207,93 @@ func (w *Windows) sicherungVorbereiten(ctx context.Context) (string, string) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	aus, err := cmd.CombinedOutput()
 	return vorbereitungAuswerten(string(aus), err)
+}
+
+// aufgabeAktualisieren heisst die geplante Aufgabe, die agent-installieren.ps1
+// der Gruppenrichtlinie anlegt (Variable $AufgabeName dort).
+const aufgabeAktualisieren = "Rosenweg-Agent aktualisieren"
+
+// aktualisieren startet diese Aufgabe sofort, damit eine neue Fassung ohne
+// Neustart des PCs kommt. Die Aufgabe hält den Dienst an, tauscht die exe und
+// startet ihn wieder — das Quittieren muss also vorher ankommen: gestartet
+// wird erst nach einer kurzen Pause (die Quittung geht zwei Sekunden nach dem
+// Befehl hinaus).
+func (w *Windows) aktualisieren(ctx context.Context) (string, string) {
+	sys, err := windows.GetSystemDirectory()
+	if err != nil {
+		return "fehler", err.Error()
+	}
+	schtasks := sys + `\schtasks.exe`
+	q := exec.CommandContext(ctx, schtasks, "/Query", "/TN", aufgabeAktualisieren)
+	q.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if aus, err := q.CombinedOutput(); err != nil {
+		return "fehler", fmt.Sprintf("Aufgabe %q fehlt — kommt mit der Gruppenrichtlinie: %v %s", aufgabeAktualisieren, err, kurz(string(aus), 200))
+	}
+	go func() {
+		time.Sleep(10 * time.Second)
+		cmd := exec.Command(schtasks, "/Run", "/TN", aufgabeAktualisieren)
+		cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		if aus, err := cmd.CombinedOutput(); err != nil {
+			w.Log.Warnung("Aufgabe %q nicht gestartet: %v %s", aufgabeAktualisieren, err, kurz(string(aus), 200))
+		} else {
+			w.Log.Info("Aufgabe %q gestartet", aufgabeAktualisieren)
+		}
+	}()
+	return "ok", "Aktualisierung startet in 10 s; der Dienst hält dabei kurz an. Neue Fassung siehe nächstes Lebenszeichen."
+}
+
+// ankuendigen zeigt den Tray-Programmen die Vorwarnung mit Countdown. Zurück:
+// die Sitzungen, in denen ein Tray sie angenommen hat.
+func (w *Windows) ankuendigen(art, titel, text string, sekunden int) map[uint32]bool {
+	aus := map[uint32]bool{}
+	if w.Hub == nil {
+		return aus
+	}
+	sitz, err := w.Hub.Ankuendigen(ipc.Ankuendigung{Art: art, Titel: titel, Text: text,
+		Ende: time.Now().Add(time.Duration(sekunden) * time.Second)})
+	if err != nil {
+		w.Log.Warnung("Ankündigung %s: %v", art, err)
+	}
+	for _, s := range sitz {
+		aus[s] = true
+	}
+	return aus
+}
+
+// neustartZustand merkt, dass ein Neustart geplant ist (neustart.json im
+// Datenverzeichnis, nur SYSTEM und Administratoren).
+type neustartZustand struct {
+	Art     string    `json:"art"`
+	Geplant time.Time `json:"geplant"` // Zeitpunkt, zu dem er stattfinden sollte
+}
+
+func (w *Windows) neustartMerken(art string, sekunden int) {
+	z := neustartZustand{Art: art, Geplant: time.Now().Add(time.Duration(sekunden) * time.Second)}
+	if err := zustandSpeichern(filepath.Join(w.K.Daten, "neustart.json"), z); err != nil {
+		w.Log.Warnung("neustart.json nicht geschrieben: %v", err)
+	}
+}
+
+// Nachpruefen meldet einen Neustart, der geplant war und nicht stattfand
+// (abgebrochen mit "shutdown /a", von einer Richtlinie oder einem Programm).
+// "ok" im Quittungstext hiess nur "geplant"; erst das Ergebnis hier sagt, ob er
+// geschah. Zur Verwaltung geht die Meldung "neustart-nicht-ausgefuehrt".
+func (w *Windows) Nachpruefen() []protokoll.Meldung {
+	pfad := filepath.Join(w.K.Daten, "neustart.json")
+	var z neustartZustand
+	if !zustandLesen(pfad, &z) {
+		return nil
+	}
+	switch neustartPruefen(z.Geplant, time.Now(), time.Duration(laufzeitSekunden())*time.Second) {
+	case "ausgefuehrt":
+		_ = os.Remove(pfad)
+		w.Log.Info("Neustart (%s) wie geplant ausgeführt", z.Art)
+	case "nicht-ausgefuehrt":
+		_ = os.Remove(pfad)
+		w.Log.Warnung("Neustart (%s) für %s fand nicht statt", z.Art, z.Geplant.Format("15:04:05"))
+		return []protokoll.Meldung{{Art: "neustart-nicht-ausgefuehrt",
+			Text: fmt.Sprintf("%s für %s geplant, der Rechner läuft seit %s weiter (abgebrochen?)",
+				z.Art, z.Geplant.Local().Format("02.01. 15:04"), dauerText(int(laufzeitSekunden())))}}
+	}
+	return nil
 }

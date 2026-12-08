@@ -275,3 +275,41 @@ func TestLaufzeitBeimSenden(t *testing.T) {
 		t.Errorf("Laufzeit %d, erwartet 340", got)
 	}
 }
+
+func TestBeobachterUndHilfe(t *testing.T) {
+	a := &api{t: t}
+	a.antworten = append(a.antworten,
+		func(w http.ResponseWriter, lz protokoll.Lebenszeichen, _ string) { // 1. Runde: ok
+			ok(w, protokoll.Antwort{})
+		},
+		func(w http.ResponseWriter, lz protokoll.Lebenszeichen, _ string) { // 2.: Server kaputt, Hilfe darf nicht verloren gehen
+			http.Error(w, "kaputt", 500)
+		},
+		func(w http.ResponseWriter, lz protokoll.Lebenszeichen, _ string) { // 3.: Hilfe kommt an
+			if len(lz.Meldungen) != 1 || lz.Meldungen[0].Art != "hilfe-angefordert" ||
+				!strings.HasPrefix(lz.Meldungen[0].Text, `Von ROSENWEG\anna: Drucker`) || len(lz.Meldungen[0].Text) > 500 {
+				t.Errorf("Hilfemeldung falsch: %+v", lz.Meldungen)
+			}
+			ok(w, protokoll.Antwort{})
+		},
+	)
+	p := &attrappe{token: tokenFest}
+	ag := neu(t, a, p, "voll")
+	ag.Hilfe = HilfeMeldung
+	var b []Beobachtung
+	ag.Beobachter = func(x Beobachtung) { b = append(b, x) }
+	ctx := context.Background()
+	ag.Runde(ctx)
+	if err := ag.HilfeSenke()(ctx, `ROSENWEG\anna`, "Drucker druckt nicht\nund "+strings.Repeat("x", 900), nil); err != nil {
+		t.Fatal(err)
+	}
+	ag.Runde(ctx)
+	ag.Runde(ctx)
+	if len(b) != 3 || !b[0].OK || b[1].OK || b[1].Fehler == "" || !b[2].OK {
+		t.Fatalf("Beobachtungen: %+v", b)
+	}
+	// ohne Schalter gibt es keinen Weg
+	if (&Agent{}).HilfeSenke() != nil || (&Agent{}).BildMoeglich() {
+		t.Fatal("Hilfe muss ohne Schalter aus sein")
+	}
+}

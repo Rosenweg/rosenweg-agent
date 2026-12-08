@@ -5,6 +5,7 @@
 | Was | Wo |
 |---|---|
 | Programm | `C:\Program Files\Rosenweg\Agent\rosenweg-agent.exe` |
+| Tray-Programm (Symbol im Infobereich) | `C:\Program Files\Rosenweg\Agent\rosenweg-agent-tray.exe`, gestartet bei jeder Anmeldung aus `HKLM\Software\Microsoft\Windows\CurrentVersion\Run`, Wert `RosenwegAgentTray`; Protokoll `%LocalAppData%\Rosenweg\Tray\tray.log` |
 | Netzstart-Skript (os-stationen) | `C:\Program Files\Rosenweg\Agent\netzstart-einmal.ps1` |
 | Einstellungen (ohne Geheimnisse) | `C:\ProgramData\Rosenweg\Agent\agent.json` |
 | Protokolle, Sperrzustand | `C:\ProgramData\Rosenweg\Agent\` (nur SYSTEM und Administratoren) |
@@ -95,7 +96,40 @@ Nur mit Stefans OK. Vorher in Proxmox einen Snapshot von VM 107 anlegen
     läuft wieder.
 16. `einrichten.sh --aus`, Aufgabe starten → alles weg; `--an` → wieder da.
 
+## Tray-Programm testen (ungetestet unter Windows!)
+
+Geschrieben ohne Windows-Rechner; erster Lauf auf win11-1 mit Snapshot.
+
+1. `rosenweg-agent-tray.exe` neben `rosenweg-agent.exe` legen,
+   `rosenweg-agent installieren` (trägt den Run-Schlüssel ein), ab- und wieder
+   anmelden — oder die exe von Hand starten.
+2. Symbol im Infobereich: grün mit Haken; Menü zeigt Agent-Version, Rechner,
+   „Letzte Meldung an den Server: vor 1 min". Dienst anhalten
+   (`Stop-Service RosenwegAgent`): Symbol rot (nach ein paar Sekunden), Dienst
+   starten: wieder grün. Netzkabel trennen: nach rund 6 min gelb, nach 15 min rot.
+3. Vorwarnung: auf /stationen „Neu starten" (5 min), danach „Abmelden": rotes
+   Fenster mit Countdown und dem Text der Technik, Windows-Meldung nur dort, wo
+   kein Tray läuft. Neustart mit `shutdown /a` abbrechen: nach dem Zeitpunkt
+   erscheint auf /stationen das Ereignis „neustart-nicht-ausgefuehrt".
+4. Hilfe: in `agent.json` `"hilfe": "meldung"` setzen, Dienst neu starten →
+   Menüpunkt „Technik kontaktieren / Problem melden …"; Text eingeben, senden →
+   Ereignis `agent-hilfe-angefordert` auf /stationen. (Bildschirmfoto erst mit
+   `"hilfe": "endpunkt"` und einer API, die ihn hat.)
+5. Pipe prüfen: `Get-ChildItem \\.\pipe\ | ? Name -like 'Rosenweg*'`; die
+   Zugriffsliste mit `accesschk.exe \pipe\RosenwegAgent-Tray` (Sysinternals):
+   SYSTEM und Administratoren voll, „INTERACTIVE" nur Lesen/Schreiben, kein
+   Zugriff über das Netz.
+6. `rosenweg-agent entfernen`: Run-Eintrag weg, das Symbol verschwindet
+   innerhalb einer Minute.
+
 ## Bekannte Grenzen
+
+- Das Tray-Programm nutzt PowerShell mit Windows Forms für seine Fenster. Der
+  „Constrained Language Mode" (AppLocker/WDAC) würde sie verhindern; im Haus
+  ist keiner eingerichtet.
+- Eine neue Fassung ersetzt `rosenweg-agent-tray.exe` im Hintergrund (die
+  laufende alte wird umbenannt); das neue Symbol erscheint bei der nächsten
+  Anmeldung.
 
 - Eine Gruppenrichtlinie, die „Lokal anmelden verweigern" selbst setzt,
   überschreibt die Sperre bei jedem gpupdate; der Agent setzt sie beim

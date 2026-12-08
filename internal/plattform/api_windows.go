@@ -210,3 +210,17 @@ func rechtSetzen(sid *windows.SID, recht string, an bool) error {
 	}
 	return lsaFehler(st)
 }
+
+// SitzungsName: „DOMÄNE\name" der Person in dieser Sitzung (leer, wenn keine).
+// Der Dienst fragt damit, wer hinter einer Pipe-Verbindung sitzt — aus der
+// Sitzung des Prozesses, nicht aus dem, was der Prozess behauptet.
+func SitzungsName(id uint32) string {
+	name := sitzungsText(id, wtsUserName)
+	if name == "" {
+		return ""
+	}
+	if d := sitzungsText(id, wtsDomainName); d != "" {
+		name = d + `\` + name
+	}
+	return name
+}
