@@ -54,7 +54,7 @@ func (w *Windows) Ausfuehren(ctx context.Context, art string, roh json.RawMessag
 		if len(s) == 0 {
 			return "abgelehnt", "niemand angemeldet"
 		}
-		text := "Du wirst in " + dauerText(vor) + " abgemeldet. Bitte jetzt speichern."
+		text := "Sie werden in " + dauerText(vor) + " abgemeldet. Bitte jetzt speichern."
 		if p.Text != "" {
 			text = p.Text + "\n\n" + text
 		}
