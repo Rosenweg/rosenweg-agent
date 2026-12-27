@@ -229,7 +229,7 @@ func (l *Linux) Ausfuehren(ctx context.Context, art string, roh json.RawMessage)
 		if len(nutzer) == 0 {
 			return "abgelehnt", "niemand angemeldet"
 		}
-		text := "Du wirst in " + dauerText(vor) + " abgemeldet. Bitte jetzt speichern."
+		text := "Sie werden in " + dauerText(vor) + " abgemeldet. Bitte jetzt speichern."
 		if p.Text != "" {
 			text = p.Text + " — " + text
 		}
